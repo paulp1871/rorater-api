@@ -3,13 +3,10 @@ import { connectRedis } from './config/redis'
 import { connectPrisma } from './db/prisma'
 import { app } from './app'
 
-const PORT = env.PORT || 3003
+const PORT = env.PORT
 
 const main = async (): Promise<void> => {
-    // Fail fast if Redis is unreachable rather than serving requests that
-    // cannot read or write sessions.
-    await connectRedis()
-    await connectPrisma()
+    await Promise.all([connectRedis(), connectPrisma()])
 
     app.listen(PORT, (): void => {
         console.log(`Server is running on http://localhost:${PORT}`)

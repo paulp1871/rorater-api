@@ -8,7 +8,7 @@ export const envSchema = z
         FRONTEND_URL: z.url(),
         SCOPES: z.string(),
         NODE_ENV: z.enum(['development', 'production', 'test']),
-        PORT: z.string().transform(Number),
+        PORT: z.coerce.number().int().min(1).max(65535),
         REDIS_URL: z.string().min(1),
         DATABASE_URL: z.string().min(1),
         DIRECT_URL: z.string().min(1)

@@ -108,18 +108,20 @@ export const getTopRatedUsersSince = async (
 export const getRecentlyRatedUsers = async (
     limit: number,
 ): Promise<RecentlyRatedRow[]> => {
+    // Recency keys off updatedAt so re-rating an already-rated user bumps
+    // them back to the top, not just first-time ratings.
     const groups = await prisma.rating.groupBy({
         by: ['ratedId'],
-        _max: { createdAt: true },
+        _max: { updatedAt: true },
         _avg: { score: true },
         _count: { score: true },
-        orderBy: { _max: { createdAt: 'desc' } },
+        orderBy: { _max: { updatedAt: 'desc' } },
         take: limit,
     })
 
     return groups.map((group) => ({
         ratedId: group.ratedId,
-        lastRatedAt: group._max.createdAt as Date,
+        lastRatedAt: group._max.updatedAt as Date,
         averageRating: group._avg.score ?? 0,
         ratingCount: group._count.score,
     }))

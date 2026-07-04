@@ -10,6 +10,12 @@ export const searchCacheKey = (keyword: string) => `roblox:search:${keyword.toLo
 export const profileCacheKey = (userId: number) => `roblox:profile:${userId}`
 export const leaderboardCacheKey = (kind: string) => `roblox:leaderboard:${kind}`
 
+// A cached profile is proof the user exists on Roblox (entries are only
+// written after Roblox resolved them), so callers that just need an existence
+// check can consult this instead of calling Roblox again.
+export const hasCachedProfile = async (userId: number): Promise<boolean> =>
+    (await redis.exists(profileCacheKey(userId))) === 1
+
 // Tracks fetches that are currently running so concurrent callers for the same
 // key share one result instead of each hitting Roblox (a cache stampede when a
 // hot key expires). This is per-process: it collapses the common case of many

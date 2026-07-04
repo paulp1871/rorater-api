@@ -1,6 +1,7 @@
 import { getUserAvatarsFromRoblox, getUsersByIdsFromRoblox } from '../clients/roblox.client'
 import { getRecentlyRatedUsers, getTopRatedUsersSince } from '../db/rating.db'
 import { LEADERBOARD_TTL, leaderboardCacheKey, withCache } from '../stores/roblox.cache'
+import { formatAvatar, type Thumbnail } from './avatar.format'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 // Only ratees with at least this many ratings in the window qualify, so a single
@@ -12,8 +13,6 @@ const TOP_WINDOW_DAYS = 7
 // it) from the caller-supplied limit, so anonymous traffic can't mint a fresh
 // Roblox batch call per distinct ?limit= value.
 const MAX_ENTRIES = 50
-
-type Thumbnail = { url: string | null; state: string } | null
 
 type LeaderboardUser = {
     id: number
@@ -34,16 +33,6 @@ type RecentlyRatedEntry = {
     lastRatedAt: string
     averageRating: number
     ratingCount: number
-}
-
-type AvatarData = Awaited<ReturnType<typeof getUserAvatarsFromRoblox>>['data'][number]
-
-const formatAvatar = (avatar: AvatarData | null | undefined): Thumbnail => {
-    if (!avatar) return null
-    return {
-        url: avatar.state === 'Completed' ? avatar.imageUrl : null,
-        state: avatar.state,
-    }
 }
 
 // Resolves Roblox username + avatar for a set of ratee ids in two batched calls,

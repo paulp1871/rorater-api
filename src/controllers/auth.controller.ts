@@ -99,8 +99,6 @@ export const handleRobloxCallback: RequestHandler<
             await Promise.all([deleteSession(previousSessionId), deleteTokens(previousSessionId)])
         }
 
-        res.clearCookie(SESSION_COOKIE, cookieOptions)
-
         res.cookie(SESSION_COOKIE, sessionId, {
             ...cookieOptions,
             maxAge: SESSION_MAX_AGE_MS,

@@ -4,6 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "predeploy": "npx prisma migrate deploy",
     "start": "NODE_ENV=production node dist/src/server.js",
     "build": "prisma generate && tsc -p . && rm -rf dist/src/generated && cp -r src/generated dist/src/generated",
     "dev": "NODE_ENV=development nodemon src/server.ts",

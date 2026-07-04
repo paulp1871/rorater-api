@@ -1,8 +1,11 @@
 import crypto from 'node:crypto'
+import { SESSION_MAX_AGE_MS } from '../config/cookies'
 import { redis } from '../config/redis'
 import type { RobloxUser } from '../services/auth.service'
 
-const SESSION_EXPIRY_SECONDS = 7 * 24 * 60 * 60
+// Derived from the cookie lifetime so the Redis record and the browser cookie
+// always expire together (token.store does the same).
+const SESSION_EXPIRY_SECONDS = SESSION_MAX_AGE_MS / 1000
 
 const keyFor = (sessionId: string): string => `session:${sessionId}`
 
@@ -33,9 +36,4 @@ export const getSession = async (
 
 export const deleteSession = async (sessionId: string): Promise<void> => {
     await redis.del(keyFor(sessionId))
-}
-
-export const getAndDeleteSession = async (sessionId: string): Promise<RobloxUser | null> => {
-    const raw = await redis.getDel(keyFor(sessionId))
-    return raw ? (JSON.parse(raw) as RobloxUser) : null
 }

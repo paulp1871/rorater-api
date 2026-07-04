@@ -3,6 +3,7 @@ import { deleteRating, getRating, upsertRating, type RatingRecord } from '../db/
 import { getUserInfoFromRoblox } from '../clients/roblox.client'
 import { RatedUserNotFoundError, RatingNotFoundError, SelfRatingError } from '../errors/rating.errors'
 import { RobloxNotFoundError } from '../errors/roblox.errors'
+import { hasCachedProfile } from '../stores/roblox.cache'
 
 // Creates or updates the rater's rating of another user. The unique
 // (raterId, ratedId) constraint makes this idempotent, so there is no separate
@@ -18,16 +19,20 @@ export const rateUser = async (
 
     // Confirm the rated account actually exists on Roblox before persisting
     // anything, so a caller can't seed the DB/leaderboards with fabricated IDs.
+    // A cached profile already proves existence (the usual flow is view
+    // profile → rate), so Roblox is only asked when there is no cache entry.
     // ratedId is bounded to the safe integer range by the schema, so the Number
     // conversion required by the Roblox client is exact.
-    try {
-        await getUserInfoFromRoblox(Number(ratedId))
-    } catch (error) {
-        if (error instanceof RobloxNotFoundError) {
-            throw new RatedUserNotFoundError()
+    if (!(await hasCachedProfile(Number(ratedId)))) {
+        try {
+            await getUserInfoFromRoblox(Number(ratedId))
+        } catch (error) {
+            if (error instanceof RobloxNotFoundError) {
+                throw new RatedUserNotFoundError()
+            }
+            // Rate limits / upstream failures propagate unchanged (→ 429 / 502).
+            throw error
         }
-        // Rate limits / upstream failures propagate unchanged (→ 429 / 502).
-        throw error
     }
 
     // The rated user may have been rated without ever logging in; ensure their

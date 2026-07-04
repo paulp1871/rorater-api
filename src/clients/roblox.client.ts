@@ -24,7 +24,8 @@ const parseRetryAfterSeconds = (header: string | null): number | undefined => {
 
 // Exponential backoff (300ms, 600ms, 1200ms, ...) capped, with full jitter to
 // avoid a thundering herd when many parallel calls are throttled at once. A
-// server-provided Retry-After always wins over our computed delay.
+// server-provided Retry-After wins over our computed delay when it fits under
+// the cap; callers must check that before retrying.
 const backoffDelayMs = (attempt: number, retryAfterSeconds?: number): number => {
     if (retryAfterSeconds !== undefined) return retryAfterSeconds * 1000
     const ceiling = Math.min(BASE_DELAY_MS * 2 ** attempt, MAX_DELAY_MS)
@@ -48,15 +49,24 @@ const callRoblox = async <S extends EndpointSchema>(
             return response.json()
         }
 
+        // The error body is never read; cancel it so undici can reuse the
+        // socket instead of holding it until GC (the retry loop can otherwise
+        // strand several connections per request).
+        await response.body?.cancel().catch(() => {})
+
+        const retryAfterSeconds = parseRetryAfterSeconds(response.headers.get('retry-after'))
         const isRetryable = response.status === 429 || response.status >= 500
-        if (isRetryable && attempt < MAX_RETRIES) {
-            const retryAfterSeconds = parseRetryAfterSeconds(response.headers.get('retry-after'))
+        // A Retry-After beyond our delay cap means Roblox wants a long
+        // pause — surface the 429 (with its hint) immediately instead of
+        // holding the request open for that long.
+        const retryAfterTooLong = retryAfterSeconds !== undefined && retryAfterSeconds * 1000 > MAX_DELAY_MS
+        if (isRetryable && !retryAfterTooLong && attempt < MAX_RETRIES) {
             await sleep(backoffDelayMs(attempt, retryAfterSeconds))
             continue
         }
 
         if (response.status === 429) {
-            throw new RobloxRateLimitError(parseRetryAfterSeconds(response.headers.get('retry-after')))
+            throw new RobloxRateLimitError(retryAfterSeconds)
         }
 
         if (response.status === 404) {

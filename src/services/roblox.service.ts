@@ -7,6 +7,7 @@ import {
 } from '../clients/roblox.client'
 import { getUserRatingStats } from '../db/user.db'
 import type { UserSearchQuery } from '../schemas/roblox.schema'
+import { formatAvatar, type Thumbnail } from './avatar.format'
 import { getValidAccessToken } from './token.service'
 import {
     PROFILE_TTL,
@@ -17,10 +18,6 @@ import {
 } from '../stores/roblox.cache'
 
 const USER_SEARCH_LIMIT = 25
-
-type AvatarData = Awaited<ReturnType<typeof getUserAvatarsFromRoblox>>['data'][number]
-
-type Thumbnail = { url: string | null; state: string } | null
 
 type SearchResult = {
     users: {
@@ -52,14 +49,6 @@ type UserProfile = {
 // cached; rating stats are merged on top per request (see getRobloxUserProfile).
 type RobloxProfileData = Omit<UserProfile, 'averageRating' | 'mostRecentRating'>
 
-const formatAvatar = (avatar: AvatarData | null | undefined): Thumbnail => {
-    if (!avatar) return null
-    return {
-        url: avatar.state === 'Completed' ? avatar.imageUrl : null,
-        state: avatar.state,
-    }
-}
-
 export const searchRobloxUsersWithAvatars = ({ keyword }: UserSearchQuery): Promise<SearchResult> =>
     withCache(searchCacheKey(keyword), SEARCH_TTL, async () => {
         const searchResponse = await searchUsersFromRoblox(keyword, USER_SEARCH_LIMIT)
@@ -88,20 +77,20 @@ export const searchRobloxUsersWithAvatars = ({ keyword }: UserSearchQuery): Prom
     })
 
 export const getRobloxUserProfile = async (userId: number, sessionId: string): Promise<UserProfile> => {
-    // validate the session's token before serving any cached data 
-    const accessToken = await getValidAccessToken(sessionId)
-
     // Rating stats change on every rating write, so they are fetched fresh per
     // request and merged onto the cached Roblox data below. Keeping them out of
     // the cached blob means a new rating is reflected immediately, with no
     // invalidation hook for the rating-write path to remember to call.
     const [robloxProfile, ratingStats] = await Promise.all([
         withCache(profileCacheKey(userId), PROFILE_TTL, async (): Promise<RobloxProfileData> => {
-            // Phase 1: all token-independent calls run simultaneously
-            const [userInfo, avatarThumbnail, avatarDetails] = await Promise.all([
+            // Phase 1: the token-independent calls and the token lookup run
+            // simultaneously. The token is only needed for the 3D thumbnail
+            // below, so cache hits skip token work entirely.
+            const [userInfo, avatarThumbnail, avatarDetails, accessToken] = await Promise.all([
                 getUserInfoFromRoblox(userId),
                 getUserAvatarsFromRoblox([userId]),
                 getUserAvatarDetailsFromRoblox(userId),
+                getValidAccessToken(sessionId),
             ])
 
             // Phase 2: token-gated call, now that the token is known. The 3D
