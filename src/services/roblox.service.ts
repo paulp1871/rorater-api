@@ -10,6 +10,7 @@ import type { UserSearchQuery } from '../schemas/roblox.schema'
 import { formatAvatar, type Thumbnail } from './avatar.format'
 import { getValidAccessToken } from './token.service'
 import {
+    EMPTY_SEARCH_TTL,
     PROFILE_TTL,
     SEARCH_TTL,
     profileCacheKey,
@@ -50,31 +51,35 @@ type UserProfile = {
 type RobloxProfileData = Omit<UserProfile, 'averageRating' | 'mostRecentRating'>
 
 export const searchRobloxUsersWithAvatars = ({ keyword }: UserSearchQuery): Promise<SearchResult> =>
-    withCache(searchCacheKey(keyword), SEARCH_TTL, async () => {
-        const searchResponse = await searchUsersFromRoblox(keyword, USER_SEARCH_LIMIT)
+    withCache(
+        searchCacheKey(keyword),
+        (result: SearchResult) => (result.users.length === 0 ? EMPTY_SEARCH_TTL : SEARCH_TTL),
+        async () => {
+            const searchResponse = await searchUsersFromRoblox(keyword, USER_SEARCH_LIMIT)
 
-        if (searchResponse.data.length === 0) {
-            return { users: [] }
-        }
+            if (searchResponse.data.length === 0) {
+                return { users: [] }
+            }
 
-        const avatarResponse = await getUserAvatarsFromRoblox(
-            searchResponse.data.map((user) => user.id),
-        )
-        const avatarsByUserId = new Map(
-            avatarResponse.data.map((avatar) => [avatar.targetId, avatar]),
-        )
+            const avatarResponse = await getUserAvatarsFromRoblox(
+                searchResponse.data.map((user) => user.id),
+            )
+            const avatarsByUserId = new Map(
+                avatarResponse.data.map((avatar) => [avatar.targetId, avatar]),
+            )
 
-        return {
-            users: searchResponse.data.map((user) => ({
-                id: user.id,
-                username: user.name,
-                displayName: user.displayName,
-                hasVerifiedBadge: user.hasVerifiedBadge,
-                previousUsernames: user.previousUsernames,
-                avatar: formatAvatar(avatarsByUserId.get(user.id)),
-            })),
-        }
-    })
+            return {
+                users: searchResponse.data.map((user) => ({
+                    id: user.id,
+                    username: user.name,
+                    displayName: user.displayName,
+                    hasVerifiedBadge: user.hasVerifiedBadge,
+                    previousUsernames: user.previousUsernames,
+                    avatar: formatAvatar(avatarsByUserId.get(user.id)),
+                })),
+            }
+        },
+    )
 
 export const getRobloxUserProfile = async (userId: number, sessionId: string): Promise<UserProfile> => {
     // Rating stats change on every rating write, so they are fetched fresh per

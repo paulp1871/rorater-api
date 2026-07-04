@@ -1,7 +1,9 @@
 import { redis } from '../config/redis'
 
 export const SEARCH_TTL = 14400
+export const EMPTY_SEARCH_TTL = 60
 export const PROFILE_TTL = 43200
+
 // Short: a leaderboard shifts with every rating, so this only smooths bursts of
 // requests away from the Roblox batch lookup rather than serving stale standings.
 export const LEADERBOARD_TTL = 60
@@ -25,7 +27,7 @@ const inFlight = new Map<string, Promise<unknown>>()
 
 export const withCache = async <T>(
     key: string,
-    ttlSeconds: number,
+    ttlSeconds: number | ((result: T) => number),
     fetch: () => Promise<T>,
 ): Promise<T> => {
     const raw = await redis.get(key)
@@ -41,7 +43,8 @@ export const withCache = async <T>(
     const run = (async () => {
         try {
             const result = await fetch()
-            await redis.set(key, JSON.stringify(result), { EX: ttlSeconds })
+            const ttl = typeof ttlSeconds === 'function' ? ttlSeconds(result) : ttlSeconds
+            await redis.set(key, JSON.stringify(result), { EX: ttl })
             return result
         } finally {
             // Clear on both success and failure so a rejected fetch is retried
