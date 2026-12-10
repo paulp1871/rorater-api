@@ -24,6 +24,13 @@ DIRECT_URL=postgresql://rorater:$SMOKE_PASSWORD@postgres:5432/rorater?sslmode=re
 REDIS_URL=rediss://:$SMOKE_PASSWORD@redis:6379
 ENV
 
+# Compose prefers shell variables over --env-file, so drop any inherited ones
+# (CI sets a placeholder DIRECT_URL for every job).
+while IFS='=' read -r name _; do
+    if [ "$name" != DOMAIN ]; then unset "$name"; fi
+done < "$SMOKE_DIR/env"
+export DOMAIN
+
 dc() {
     docker compose -p rorater-smoke --env-file "$SMOKE_DIR/env" \
         -f compose.prod.yaml -f tests/smoke/compose.prod.test.yaml "$@"
