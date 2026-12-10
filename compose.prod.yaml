@@ -1,0 +1,130 @@
+# PRODUCTION. For development see compose.yaml.
+#
+# Runs nginx (HTTPS), the API and certificate renewal on one server. Postgres
+# and Redis are NOT run here: they are hosted services (e.g. AWS RDS and
+# ElastiCache) reached through the URLs in .env.production.
+#
+# First deploy (DOMAIN must already point at this server, ports 80/443 open):
+#
+#   cp .env.production.example .env.production     # then fill it in
+#   alias dcp='docker compose -f compose.prod.yaml --env-file .env.production'
+#   dcp run --rm --service-ports certbot-init      # once: gets the certificate
+#   dcp build && dcp run --rm migrate && dcp up -d
+#
+# Later deploys: git pull, then repeat the last line. Migrating as its own step
+# means a failed migration stops the deploy while the old API keeps running;
+# a bare `up` would already have removed it.
+#
+# Every ${VAR:?} below is required: compose refuses to start without it.
+name: rorater-prod
+
+# Docker keeps container logs forever by default, which eventually fills the disk.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "5"
+
+services:
+  # One-shot: applies prisma/migrations, then exits. `up` runs it too, and won't
+  # start the API if it fails.
+  migrate:
+    build:
+      context: .
+      target: migrate
+    environment:
+      DIRECT_URL: ${DIRECT_URL:?}
+    logging: *logging
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      target: runtime
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      CLIENT_ID: ${CLIENT_ID:?}
+      CLIENT_SECRET: ${CLIENT_SECRET:?}
+      SCOPES: ${SCOPES:?}
+      REDIRECT_URI: https://${DOMAIN:?}/api/auth/roblox/callback
+      FRONTEND_URL: ${FRONTEND_URL:?}
+      DATABASE_ADAPTER: ${DATABASE_ADAPTER:?}
+      DATABASE_URL: ${DATABASE_URL:?}
+      DIRECT_URL: ${DIRECT_URL:?}
+      REDIS_URL: ${REDIS_URL:?}
+    # No `ports:` on purpose: only nginx can reach the API.
+    expose:
+      - "3000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    # An init process forwards stop signals, which Node ignores as PID 1.
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('net').connect(3000,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 1s
+    logging: *logging
+    restart: unless-stopped
+
+  # Public entry point: terminates HTTPS and reverse-proxies /api/ to the api.
+  nginx:
+    image: nginx:1.30-alpine
+    environment:
+      DOMAIN: ${DOMAIN:?}
+      # Substitute only DOMAIN in the template, never nginx's own $variables.
+      NGINX_ENVSUBST_FILTER: ^DOMAIN$$
+    volumes:
+      - ./nginx/prod.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./nginx/api-proxy.conf:/etc/nginx/snippets/api-proxy.conf:ro
+      - ./nginx/reload.sh:/docker-entrypoint.d/99-reload.sh:ro
+      - letsencrypt:/etc/letsencrypt:ro
+      - certbot-webroot:/var/www/certbot:ro
+    ports:
+      - "80:80"
+      - "443:443"
+    depends_on:
+      api:
+        condition: service_healthy
+    logging: *logging
+    restart: unless-stopped
+
+  # Checks twice a day and renews the certificate when it nears expiry.
+  certbot:
+    image: certbot/certbot:v5.11.0
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - "trap exit TERM; while :; do certbot renew --webroot -w /var/www/certbot; sleep 12h & wait $$!; done"
+    volumes: &certbot-volumes
+      - letsencrypt:/etc/letsencrypt
+      - certbot-webroot:/var/www/certbot
+    logging: *logging
+    restart: unless-stopped
+
+  # Run by hand once, before the first `up` (see the top of this file): nginx
+  # can't start without a certificate, so certbot answers on port 80 itself.
+  certbot-init:
+    image: certbot/certbot:v5.11.0
+    profiles: [init]
+    command:
+      - certonly
+      - --standalone
+      - --non-interactive
+      - --agree-tos
+      - --keep-until-expiring
+      - --email=${CERTBOT_EMAIL:?}
+      - --domain=${DOMAIN:?}
+    volumes: *certbot-volumes
+    ports:
+      - "80:80"
+
+volumes:
+  letsencrypt:
+  certbot-webroot:

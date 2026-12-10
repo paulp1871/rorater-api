@@ -11,7 +11,11 @@ export const envSchema = z
         PORT: z.coerce.number().int().min(1).max(65535),
         REDIS_URL: z.string().min(1),
         DATABASE_URL: z.string().min(1),
-        DIRECT_URL: z.string().min(1)
+        DIRECT_URL: z.string().min(1),
+        // 'neon' speaks Neon's WebSocket protocol and only works against Neon.
+        // 'pg' speaks the standard Postgres wire protocol, for self-hosted
+        // Postgres (docker compose, CI service containers, local installs).
+        DATABASE_ADAPTER: z.enum(['neon', 'pg']).default('neon'),
     })
     .superRefine((env, context) => {
         if (env.NODE_ENV !== 'production') {

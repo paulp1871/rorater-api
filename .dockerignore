@@ -1,0 +1,17 @@
+# Never send local secrets or host-built artifacts into the build context.
+.env
+.env.*
+!.env.example
+node_modules
+dist
+src/generated
+.git
+.github
+.claude
+.codex
+.agents
+AGENTS.md
+CLAUDE.md
+tests
+coverage
+*.log

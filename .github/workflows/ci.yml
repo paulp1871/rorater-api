@@ -1,0 +1,134 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # prisma.config.ts resolves DIRECT_URL even for `prisma generate`, which
+  # `npm ci` runs as a postinstall hook. It never connects, so a placeholder
+  # is enough wherever a real database isn't needed.
+  DIRECT_URL: postgresql://placeholder:placeholder@localhost:5432/placeholder
+
+jobs:
+  unit:
+    name: Typecheck & unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - name: Typecheck (app + tests)
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+      - name: Unit tests
+        run: npm run test:unit
+
+  integration:
+    name: Integration tests (Postgres + Redis)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: rorater
+          POSTGRES_PASSWORD: rorater
+          POSTGRES_DB: rorater_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rorater -d rorater_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+      redis:
+        image: redis:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      TEST_DATABASE_URL: postgresql://rorater:rorater@localhost:5432/rorater_test
+      TEST_REDIS_URL: redis://localhost:6379/15
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      # Global setup applies prisma/migrations before the tests run.
+      - name: Integration tests
+        run: npm run test:integration
+
+  docker-dev:
+    name: Docker Compose smoke test (development)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      # The stack needs OAuth settings to boot; placeholders are enough because
+      # the smoke test never completes a Roblox login.
+      - name: Create .env
+        run: |
+          cp .env.example .env
+          sed -i 's/^CLIENT_ID=$/CLIENT_ID=ci-placeholder/; s/^CLIENT_SECRET=$/CLIENT_SECRET=ci-placeholder/' .env
+
+      # Returns once the API is healthy, because nginx waits for that.
+      - name: Build and start the stack
+        run: docker compose up -d --build
+
+      - name: Smoke test
+        run: |
+          # Hits Postgres (through the migrated schema) and Redis (cache + rate limiter).
+          test "$(curl -fsS http://localhost/api/leaderboard/top)" = '{"entries":[]}'
+          # Session middleware is wired up.
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost/api/auth/me)" = 401
+          # OAuth start writes PKCE state to Redis and returns Roblox's authorize URL.
+          curl -fsS -X POST -H 'Origin: http://localhost:5173' http://localhost/api/auth/login \
+            | grep -q '"authorizationUrl":"https://apis.roblox.com/oauth/v1/authorize'
+          # nginx serves nothing outside /api/, and the API has no port of its own.
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost/)" = 404
+          test -z "$(docker port "$(docker compose ps -q api)")"
+
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose logs
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
+
+  docker-prod:
+    name: Docker Compose smoke test (production)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: tests/smoke/prod.sh

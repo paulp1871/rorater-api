@@ -159,7 +159,7 @@ PORT=3000
 # Roblox OAuth
 CLIENT_ID=...
 CLIENT_SECRET=...
-REDIRECT_URI=http://localhost:3000/api/auth/roblox/callback
+REDIRECT_URI=http://localhost/api/auth/roblox/callback
 SCOPES=openid profile thumbnail:read
 FRONTEND_URL=http://localhost:5173
 
@@ -167,11 +167,88 @@ FRONTEND_URL=http://localhost:5173
 REDIS_URL=redis://localhost:6379
 DATABASE_URL=postgresql://...   # pooled (Neon)
 DIRECT_URL=postgresql://...     # direct connection for migrations
+DATABASE_ADAPTER=neon           # optional: neon (default) or pg
 ```
 
 Note: `CLIENT_ID`, `CLIENT_SECRET`, `REDIRECT_URI`, and `SCOPES` must be obtained/configured on your ROBLOX OAuth 2.0 app's page. In production the schema additionally requires HTTPS URLs and a TLS (`rediss://`) Redis URL.
+
+`DATABASE_ADAPTER` picks the Prisma driver adapter. `neon` uses Neon's serverless
+driver, which tunnels Postgres over WebSockets and therefore **only works against
+Neon**. `pg` uses node-postgres and works with any standard Postgres (Docker, CI,
+local installs).
+
+### Docker (development)
+
+`compose.yaml` runs the API from source behind an nginx reverse proxy, with its own
+Postgres 17 and Redis 8:
+
+```sh
+cp .env.example .env    # fill in CLIENT_ID / CLIENT_SECRET
+docker compose up --build --watch
+```
+
+With `--watch`, edits under `src/` restart the API, and changes to dependencies or the
+Prisma schema rebuild it. After adding a migration, run `docker compose up -d --build`
+to apply it.
+
+nginx serves the API on `http://localhost/api/` (host port configurable via
+`NGINX_PORT`) and returns 404 for everything else. The API container is not published
+on the host, and nginx is not attached to the `backend` network that holds Postgres and
+Redis. Register `http://localhost/api/auth/roblox/callback` as the Roblox redirect URI
+(include the port if you change `NGINX_PORT`). Postgres and Redis are also published on
+`127.0.0.1` (ports configurable via `POSTGRES_PORT` / `REDIS_PORT`). Compose always uses
+its own database and Redis, so a Neon `DATABASE_URL` in `.env` is ignored.
+
+### Docker (production)
+
+`compose.prod.yaml` runs nginx with HTTPS, the compiled API, and automatic Let's Encrypt
+renewal on one server (e.g. EC2). Postgres and Redis are hosted services, such as AWS RDS
+and ElastiCache, configured in `.env.production`.
+
+Before the first deploy, point the domain's DNS record at the server, open ports 80 and
+443 to everyone, allow the server to reach the database (5432) and Redis (6379), and
+register `https://<DOMAIN>/api/auth/roblox/callback` on the Roblox OAuth app. Then:
+
+```sh
+cp .env.production.example .env.production    # fill in
+alias dcp='docker compose -f compose.prod.yaml --env-file .env.production'
+
+dcp run --rm --service-ports certbot-init     # first deploy only: get the certificate
+dcp build && dcp run --rm migrate && dcp up -d
+```
+
+For later deploys, `git pull` and repeat the last line. A failed migration stops it there,
+leaving the running API untouched.
+
+### Testing
+
+- **Unit tests** (`tests/unit`) cover schemas, middleware, OAuth/PKCE/ID-token
+  verification, token refresh, rating rules, the Roblox retry/backoff client, the
+  stampede-protected cache, and leaderboard/profile assembly. They need no services.
+- **Integration tests** (`tests/integration`) drive the real Express app with
+  Supertest against real Postgres and Redis (migrations applied automatically).
+  Only the outbound Roblox HTTP clients are mocked.
+
+```sh
+npm run test:unit
+docker compose up -d postgres redis   # integration tests need these
+npm run test:integration              # uses DB rorater_test and Redis DB 15
+```
+
+The integration tests wipe their database between cases. They use a separate
+`rorater_test` database and Redis DB 15, and refuse to run against a Neon host.
+Override the targets with `TEST_DATABASE_URL` / `TEST_REDIS_URL`.
+
+CI (`.github/workflows/ci.yml`) runs typecheck + build + unit tests, integration tests
+against Postgres/Redis service containers, and a smoke test of each compose file.
+
+`tests/smoke/prod.sh` starts the production stack against local stand-ins (TLS-only
+Postgres and Redis, and Let's Encrypt's test server), checks it, and removes it. It can
+run beside the development stack.
 
 ### Scripts
 - `npm run dev` — local server with reload (`nodemon`)
 - `npm run build` — type-check and compile to `dist/`
 - `npm start` — run the compiled server
+- `npm run typecheck` — type-check the app and the tests
+- `npm test` — run all tests (`test:unit` / `test:integration` for one suite)

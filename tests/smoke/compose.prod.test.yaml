@@ -1,0 +1,70 @@
+# Overlay for tests/smoke/prod.sh. Stands in for what compose.prod.yaml expects
+# to find outside the server: TLS-only Postgres and Redis signed by a private CA
+# (as RDS is), and Pebble, Let's Encrypt's test server.
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: rorater
+      POSTGRES_PASSWORD: ${SMOKE_PASSWORD:?}
+      POSTGRES_DB: rorater
+    # The key must belong to the postgres user, hence the copy.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        install -o postgres -g postgres -m 600 /certs/postgres.key /certs/postgres.crt /var/lib/postgresql/
+        && printf 'local all all trust\nhostssl all all all scram-sha-256\n' > /var/lib/postgresql/hba.conf
+        && exec docker-entrypoint.sh postgres -c ssl=on
+        -c ssl_cert_file=/var/lib/postgresql/postgres.crt
+        -c ssl_key_file=/var/lib/postgresql/postgres.key
+        -c hba_file=/var/lib/postgresql/hba.conf
+    volumes: ["${SMOKE_DIR:?}/certs:/certs:ro"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "rorater"]
+      interval: 1s
+      retries: 60
+
+  redis:
+    image: redis:8-alpine
+    command: >-
+      redis-server --port 0 --tls-port 6379 --tls-auth-clients no
+      --tls-cert-file /certs/redis.crt --tls-key-file /certs/redis.key
+      --tls-ca-cert-file /certs/ca.crt --requirepass ${SMOKE_PASSWORD:?}
+    volumes: ["${SMOKE_DIR:?}/certs:/certs:ro"]
+
+  pebble:
+    image: ghcr.io/letsencrypt/pebble:latest
+    command: ["-config", "/pebble.json"]
+    environment:
+      PEBBLE_VA_NOSLEEP: "1"
+      PEBBLE_WFE_NONCEREJECT: "0"
+    volumes: ["./tests/smoke/pebble.json:/pebble.json:ro"]
+
+  migrate:
+    volumes: &ca ["${SMOKE_DIR:?}/certs/ca.crt:/etc/ssl/rds/global-bundle.pem:ro"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    volumes: *ca
+
+  nginx:
+    ports: !override
+      - "127.0.0.1:${SMOKE_HTTP_PORT:?}:80"
+      - "127.0.0.1:${SMOKE_HTTPS_PORT:?}:443"
+    networks:
+      default:
+        aliases: ["${DOMAIN:?}"]
+
+  certbot:
+    volumes: &certbot-ini ["./tests/smoke/certbot.ini:/etc/letsencrypt/cli.ini:ro"]
+
+  certbot-init:
+    volumes: *certbot-ini
+    ports: !override
+      - "127.0.0.1:${SMOKE_HTTP_PORT:?}:80"
+    depends_on: [pebble]
+    networks:
+      default:
+        aliases: ["${DOMAIN:?}"]

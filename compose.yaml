@@ -1,0 +1,147 @@
+# DEVELOPMENT. For production see compose.prod.yaml.
+#
+#   cp .env.example .env     # then fill in your Roblox OAuth app credentials
+#   docker compose up --build --watch
+#
+# Runs the API from source, behind nginx, with its own Postgres and Redis.
+# With --watch, edits under src/ restart the API, and changes to dependencies or
+# the Prisma schema rebuild it.
+#
+# nginx serves the API on http://localhost/api/ (NGINX_PORT, default 80). The
+# api container itself is not published on the host: it is only reachable over
+# the internal compose network, through nginx. The infrastructure URLs below
+# override anything in .env, so a hosted (Neon) DATABASE_URL is never used here.
+name: rorater
+
+x-database-url: &database-url postgresql://${POSTGRES_USER:-rorater}:${POSTGRES_PASSWORD:-rorater}@postgres:5432/${POSTGRES_DB:-rorater}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-rorater}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rorater}
+      POSTGRES_DB: ${POSTGRES_DB:-rorater}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks:
+      - backend
+    # Published on loopback only, for psql / Prisma Studio and for running the
+    # integration tests locally. Set POSTGRES_PORT if 5432 is already taken.
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  redis:
+    image: redis:8-alpine
+    # AOF persistence so sessions survive a container restart.
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    networks:
+      - backend
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  # One-shot: applies prisma/migrations, then exits. The API waits for it.
+  migrate:
+    build:
+      context: .
+      target: dev
+    command: ["npx", "prisma", "migrate", "deploy"]
+    environment:
+      DIRECT_URL: *database-url
+    networks:
+      - backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      target: dev
+    # Supplies CLIENT_ID, CLIENT_SECRET, REDIRECT_URI, SCOPES and FRONTEND_URL.
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NODE_ENV: development
+      PORT: 3000
+      # Stock Postgres speaks the wire protocol, not Neon's WebSocket proxy.
+      DATABASE_ADAPTER: pg
+      DATABASE_URL: *database-url
+      DIRECT_URL: *database-url
+      REDIS_URL: redis://redis:6379
+    # No `ports:` on purpose: only nginx can reach the API.
+    expose:
+      - "3000"
+    networks:
+      - edge
+      - backend
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    # An init process forwards stop signals, which Node ignores as PID 1.
+    init: true
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('net').connect(3000,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 1s
+    restart: unless-stopped
+    develop:
+      watch:
+        - action: sync
+          path: ./src
+          target: /app/src
+          ignore:
+            - generated/
+        - action: rebuild
+          path: ./package-lock.json
+        - action: rebuild
+          path: ./prisma
+        - action: rebuild
+          path: ./tsconfig.json
+
+  # Public entry point: reverse-proxies /api/ to the api service.
+  nginx:
+    image: nginx:1.30-alpine
+    volumes:
+      - ./nginx/dev.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx/api-proxy.conf:/etc/nginx/snippets/api-proxy.conf:ro
+    ports:
+      - "${NGINX_PORT:-80}:80"
+    networks:
+      - edge
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+networks:
+  # nginx <-> api only.
+  edge:
+  # api, migrate, postgres and redis. nginx is not attached, so it cannot
+  # reach the database or Redis.
+  backend:
+
+volumes:
+  postgres-data:
+  redis-data:
